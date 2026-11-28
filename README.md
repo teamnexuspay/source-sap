@@ -142,7 +142,7 @@ Java 25 service; an indirect participant reached through the Source IPS. The sta
 |---|---|
 | Language | **Java 25** (LTS); records, sealed types and virtual threads are fine to use. |
 | Build | **Gradle 9.4** through the wrapper (`./gradlew`), Kotlin DSL, versions in `gradle/libs.versions.toml`. No Maven. |
-| Framework | **Spring Boot 4.0** (Spring Framework 7): web, validation, actuator, security. |
+| Framework | **Spring Boot 4.1** (Spring Framework 7): web, validation, actuator, security. |
 | ISO 20022 | **`nexuspay-contracts`** in `contracts/java` (see below): Java classes generated from the 17 Nexus XSDs with JAXB 4, plus XSD validation and the Nexus rules. |
 | Link to its IPS | Spring `RestClient` over mTLS to the Source IPS operator (no Fabric: this participant is indirect). |
 | Data | PostgreSQL 18 with Flyway migrations. |
@@ -157,22 +157,32 @@ source-sap/
 ├── build.gradle.kts           # Java 25 toolchain for every subproject
 ├── gradle/libs.versions.toml  # one place for versions
 ├── gradlew, gradlew.bat, gradle/wrapper/
-├── compose.yaml               # PostgreSQL + the service
+├── compose.yaml               # PostgreSQL 18 (started by bootRun)
+├── .gitignore, .gitattributes
 ├── contracts/                 # XSDs, samples, CONTRACTS.md (unchanged)
 │   └── java/                  # nexuspay-contracts library (Java 25, Gradle)
 ├── service/                   # Spring Boot 4 application
-│   └── src/main/java/com/nexuspay/sourcesap/
-│       ├── accounts/      # FXP accounts, ledger
-│       ├── ipsconnector/  # link to source-ips-operator
-│       └── fxpapi/        # balances, statements, sweeps
+│   ├── build.gradle.kts
+│   ├── src/main/java/com/nexuspay/sourcesap/
+│   │   ├── SourceSapApplication.java
+│   │   ├── config/        # XsdValidator bean (shared contract)
+│   │   ├── nexus/         # GET /api/nexus/messages: wiring check
+│   │   ├── accounts/      # FXP accounts, ledger
+│   │   ├── ipsconnector/  # link to source-ips-operator
+│   │   └── fxpapi/        # balances, statements, sweeps
+│   ├── src/main/resources/
+│   │   ├── application.yaml
+│   │   └── db/migration/V1__message_log.sql   # audit log of every ISO 20022 message
+│   └── src/test/java/...       # contract test over contracts/samples + full start with Testcontainers
 └── docs/
 ```
 
 **Build and run**
 
 ```bash
-./gradlew build              # generates the JAXB classes, compiles, runs all tests
-./gradlew :service:bootRun   # starts the service
+./gradlew build              # generates the JAXB classes, compiles, runs all tests (Docker needed)
+./gradlew :service:bootRun   # starts PostgreSQL (compose.yaml) and the service on http://localhost:8084
+curl localhost:8084/api/nexus/messages   # the 17 Nexus profiles, proves the wiring
 ```
 
 **The contracts library.** `contracts/java` is a Gradle build of its own (group `com.nexuspay`, name `nexuspay-contracts`). The service uses it with `includeBuild("contracts/java")` in `settings.gradle.kts` and `implementation("com.nexuspay:nexuspay-contracts:0.1.0")`. It gives you:

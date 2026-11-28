@@ -1,0 +1,26 @@
+spring:
+  application:
+    name: source-sap
+  # Matches compose.yaml. Under `bootRun`, Docker Compose support supplies the connection instead.
+  datasource:
+    url: jdbc:postgresql://localhost:5436/source_sap
+    username: nexuspay
+    password: nexuspay
+  flyway:
+    locations: classpath:db/migration
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  port: 8084
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
