@@ -1,0 +1,923 @@
+# Contract for source-sap, with samples. Every XML sample passes its Nexus XSD (OpenApiContractTest).
+openapi: 3.1.0
+info:
+  title: source-sap
+  version: 0.1.0
+  description: |-
+    Source Settlement Access Provider (SAP) for NexusPay, the BIS Project Nexus prototype (spec 11.5).
+
+    The SAP holds the FX provider's (FXP) source-currency account, here `FXPEUR0001` for FXP `FXPRGB2LXXX`. For every Nexus payment the Source IPS operator asks it to **review** the `pacs.008` in real time (the FXP is its customer: account check and sanctions screening) and credit the FXP exactly the amount the Source PSP sent, with no deductions. When NexusPay's final `pacs.002` arrives the credit is booked (ACCC) or reversed (RJCT). The FXP reads balances and statements and instructs sweeps.
+
+    **Who calls what**
+
+    | Caller | Endpoints |
+    |---|---|
+    | source-ips-operator | `POST /iso20022/pacs008` (review, synchronous), `POST /iso20022/pacs002` (final status) |
+    | FXP | `/v1/fxp-accounts/**` |
+    | Anyone | `/v1/connectivity/heartbeat`, `/api/nexus/messages` |
+
+    The Source and Destination SAPs never talk to each other, and NexusPay (not the SAP) notifies the FXP that a payment completed.
+
+    **Modes** (all three use an in-memory database: profiles `local`, `mock`, `demo`)
+
+    | Mode | How a request is marked | What happens here |
+    |---|---|---|
+    | Mock | `X-Test-Mode: true` | Never reaches this service: the caller stubs this service's answer. Sent anyway, it is refused with 400 `TE004`. |
+    | Demo | `X-Demo-Mode: true` | Real processing, booked in a separate in-memory demo book (`mode: DEMO`). |
+    | Live | no header | Real processing in the live book. |
+
+    Security (mTLS, OAuth2, RFC 9421 signatures) is out of scope for the prototype.
+servers:
+- url: http://localhost:8084
+  description: Local (bootRun)
+tags:
+- name: Payments (from source-ips-operator)
+  description: Review and final status of the FXP credit leg (spec 11.5, steps 3-4).
+- name: FXP accounts
+  description: Balances, statements and sweeps for the FXP.
+- name: Connectivity
+paths:
+  /iso20022/pacs008:
+    post:
+      tags:
+      - Payments (from source-ips-operator)
+      operationId: reviewPayment
+      summary: Review a payment and credit the FXP (synchronous)
+      description: |-
+        The Source IPS operator sends the `pacs.008` it is about to forward to NexusPay (Nexus inbound format) and waits for the answer, at most **5 seconds**; no answer or any non-2xx status counts as a reject with `AB06`.
+
+        The SAP checks that `IntrmyAgt1` is this SAP and `IntrmyAgt1Acct` an open FXP account in the settlement currency, screens the debtor and creditor, and checks the FXP's limits. On accept it credits the FXP `IntrBkSttlmAmt` exactly (no deductions) as **PENDING** and answers 200 with a `pacs.002` ACCC; on reject it answers 200 with a `pacs.002` RJCT and a reason, and books nothing.
+
+        Idempotent by UETR: a repeat gets the first answer again.
+
+        Reject reasons: `AC03` not an FXP account here, `AC06` account blocked, `AM03` currency not served, `AM02` over the FXP's limit, `RR04` screening hit, `AGNT` IntrmyAgt1 is not this SAP.
+      parameters:
+      - $ref: '#/components/parameters/DemoMode'
+      - $ref: '#/components/parameters/TestMode'
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema:
+              type: string
+            examples:
+              payment:
+                summary: pacs.008 for EUR 98.50 to the FXP account FXPEUR0001
+                x-xsd: inbound
+                value: |
+                  <Document xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.008.001.13">
+                    <FIToFICstmrCdtTrf>
+                      <GrpHdr>
+                        <MsgId>20261128NXPS08100000001SIPSDEFFXXXX</MsgId>
+                        <CreDtTm>2026-11-28T09:30:00.123Z</CreDtTm>
+                        <NbOfTxs>1</NbOfTxs>
+                        <SttlmInf>
+                          <SttlmMtd>CLRG</SttlmMtd>
+                          <ClrSys>
+                            <Cd>TIP</Cd>
+                          </ClrSys>
+                        </SttlmInf>
+                      </GrpHdr>
+                      <CdtTrfTxInf>
+                        <PmtId>
+                          <EndToEndId>E2E-20261128-0001</EndToEndId>
+                          <UETR>3f2b1c9e-7a4d-4e8b-9c1a-5d6e7f8a9b0c</UETR>
+                        </PmtId>
+                        <PmtTpInf>
+                          <InstrPrty>NORM</InstrPrty>
+                        </PmtTpInf>
+                        <IntrBkSttlmAmt Ccy="EUR">98.50</IntrBkSttlmAmt>
+                        <IntrBkSttlmDt>2026-11-28</IntrBkSttlmDt>
+                        <AddtlDtTm>
+                          <AccptncDtTm>2026-11-28T09:30:00.123Z</AccptncDtTm>
+                        </AddtlDtTm>
+                        <InstdAmt Ccy="EUR">100.00</InstdAmt>
+                        <AgrdRate>
+                          <UnitCcy>EUR</UnitCcy>
+                          <QtdCcy>SGD</QtdCcy>
+                          <PreAgrdXchgRate>1.37740000</PreAgrdXchgRate>
+                          <QtId>a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d</QtId>
+                          <FXAgt>
+                            <FinInstnId>
+                              <BICFI>FXPRGB2LXXX</BICFI>
+                            </FinInstnId>
+                          </FXAgt>
+                        </AgrdRate>
+                        <ChrgBr>DEBT</ChrgBr>
+                        <ChrgsInf>
+                          <Amt Ccy="EUR">1.50</Amt>
+                          <Agt>
+                            <FinInstnId>
+                              <BICFI>SRCPDEFFXXX</BICFI>
+                            </FinInstnId>
+                          </Agt>
+                        </ChrgsInf>
+                        <ChrgsInf>
+                          <Amt Ccy="SGD">0.67</Amt>
+                          <Agt>
+                            <FinInstnId>
+                              <BICFI>DSTPSGSGXXX</BICFI>
+                            </FinInstnId>
+                          </Agt>
+                        </ChrgsInf>
+                        <InstgAgt>
+                          <FinInstnId>
+                            <BICFI>SRCPDEFFXXX</BICFI>
+                          </FinInstnId>
+                        </InstgAgt>
+                        <InstdAgt>
+                          <FinInstnId>
+                            <BICFI>SRCSDEFFXXX</BICFI>
+                          </FinInstnId>
+                        </InstdAgt>
+                        <IntrmyAgt1>
+                          <FinInstnId>
+                            <BICFI>SRCSDEFFXXX</BICFI>
+                          </FinInstnId>
+                        </IntrmyAgt1>
+                        <IntrmyAgt1Acct>
+                          <Id>
+                            <Othr>
+                              <Id>FXPEUR0001</Id>
+                            </Othr>
+                          </Id>
+                        </IntrmyAgt1Acct>
+                        <IntrmyAgt2>
+                          <FinInstnId>
+                            <BICFI>DSTSSGSGXXX</BICFI>
+                          </FinInstnId>
+                        </IntrmyAgt2>
+                        <IntrmyAgt2Acct>
+                          <Id>
+                            <Othr>
+                              <Id>FXPSGD0001</Id>
+                            </Othr>
+                          </Id>
+                        </IntrmyAgt2Acct>
+                        <Dbtr>
+                          <Nm>Anna Schmidt</Nm>
+                          <PstlAdr>
+                            <TwnNm>Berlin</TwnNm>
+                            <Ctry>DE</Ctry>
+                          </PstlAdr>
+                        </Dbtr>
+                        <DbtrAcct>
+                          <Id>
+                            <IBAN>DE89370400440532013000</IBAN>
+                          </Id>
+                        </DbtrAcct>
+                        <DbtrAgt>
+                          <FinInstnId>
+                            <BICFI>SRCPDEFFXXX</BICFI>
+                          </FinInstnId>
+                        </DbtrAgt>
+                        <CdtrAgt>
+                          <FinInstnId>
+                            <BICFI>DSTPSGSGXXX</BICFI>
+                          </FinInstnId>
+                        </CdtrAgt>
+                        <Cdtr>
+                          <Nm>Tan Wei Ling</Nm>
+                          <PstlAdr>
+                            <TwnNm>Singapore</TwnNm>
+                            <Ctry>SG</Ctry>
+                          </PstlAdr>
+                        </Cdtr>
+                        <CdtrAcct>
+                          <Id>
+                            <Othr>
+                              <Id>1234567890</Id>
+                            </Othr>
+                          </Id>
+                        </CdtrAcct>
+                        <Purp>
+                          <Cd>GDDS</Cd>
+                        </Purp>
+                        <RmtInf>
+                          <Ustrd>Invoice 4711</Ustrd>
+                        </RmtInf>
+                      </CdtTrfTxInf>
+                    </FIToFICstmrCdtTrf>
+                  </Document>
+      responses:
+        '200':
+          description: The decision, as a pacs.002 (accept or reject).
+          content:
+            application/xml:
+              schema:
+                type: string
+              examples:
+                accepted:
+                  summary: 'Accepted: FXP credited EUR 98.50 (pending the final status)'
+                  x-xsd: inbound
+                  value: |
+                    <Document xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.002.001.15">
+                      <FIToFIPmtStsRpt>
+                        <GrpHdr>
+                          <MsgId>20261128NXPS02100000001SRCSDEFFXXXX</MsgId>
+                          <CreDtTm>2026-11-28T09:30:00.123Z</CreDtTm>
+                        </GrpHdr>
+                        <TxInfAndSts>
+                          <OrgnlGrpInf>
+                            <OrgnlMsgId>20261128NXPS08100000001SIPSDEFFXXXX</OrgnlMsgId>
+                            <OrgnlMsgNmId>pacs.008.001.13</OrgnlMsgNmId>
+                          </OrgnlGrpInf>
+                          <OrgnlEndToEndId>E2E-20261128-0001</OrgnlEndToEndId>
+                          <OrgnlUETR>3f2b1c9e-7a4d-4e8b-9c1a-5d6e7f8a9b0c</OrgnlUETR>
+                          <TxSts>ACCC</TxSts>
+                          <FctvIntrBkSttlmDt>
+                            <Dt>2026-11-28</Dt>
+                          </FctvIntrBkSttlmDt>
+                          <InstgAgt>
+                            <FinInstnId>
+                              <BICFI>SRCSDEFFXXX</BICFI>
+                            </FinInstnId>
+                          </InstgAgt>
+                          <InstdAgt>
+                            <FinInstnId>
+                              <BICFI>SIPSDEFFXXX</BICFI>
+                            </FinInstnId>
+                          </InstdAgt>
+                        </TxInfAndSts>
+                      </FIToFIPmtStsRpt>
+                    </Document>
+                rejected:
+                  summary: Rejected by screening (RR04)
+                  x-xsd: inbound
+                  value: |
+                    <Document xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.002.001.15">
+                      <FIToFIPmtStsRpt>
+                        <GrpHdr>
+                          <MsgId>20261128NXPS02100000001SRCSDEFFXXXX</MsgId>
+                          <CreDtTm>2026-11-28T09:30:00.123Z</CreDtTm>
+                        </GrpHdr>
+                        <TxInfAndSts>
+                          <OrgnlGrpInf>
+                            <OrgnlMsgId>20261128NXPS08100000001SIPSDEFFXXXX</OrgnlMsgId>
+                            <OrgnlMsgNmId>pacs.008.001.13</OrgnlMsgNmId>
+                          </OrgnlGrpInf>
+                          <OrgnlEndToEndId>E2E-20261128-0001</OrgnlEndToEndId>
+                          <OrgnlUETR>3f2b1c9e-7a4d-4e8b-9c1a-5d6e7f8a9b0c</OrgnlUETR>
+                          <TxSts>RJCT</TxSts>
+                          <StsRsnInf>
+                            <Rsn>
+                              <Cd>RR04</Cd>
+                            </Rsn>
+                          </StsRsnInf>
+                          <InstgAgt>
+                            <FinInstnId>
+                              <BICFI>SRCSDEFFXXX</BICFI>
+                            </FinInstnId>
+                          </InstgAgt>
+                          <InstdAgt>
+                            <FinInstnId>
+                              <BICFI>SIPSDEFFXXX</BICFI>
+                            </FinInstnId>
+                          </InstdAgt>
+                        </TxInfAndSts>
+                      </FIToFIPmtStsRpt>
+                    </Document>
+        '400':
+          description: The body fails its Nexus XSD (or is not the expected message).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                statusCode: RJCT
+                reasonCode: TE001
+                name: INVALID_MESSAGE
+                description: 'pacs.008.001.13 inbound fails its Nexus XSD: line 1: Document: namespace , expected urn:iso:std:iso:20022:tech:xsd:pacs.008.001.13'
+  /iso20022/pacs002:
+    post:
+      tags:
+      - Payments (from source-ips-operator)
+      operationId: finalStatus
+      summary: 'Final status of a payment: book or reverse the FXP credit'
+      description: The operator passes on NexusPay's final `pacs.002` (Nexus outbound format), matched by `OrgnlUETR`. ACCC books the pending
+        credit; RJCT reverses it (the FXP gets nothing for a failed payment). A status for an unknown UETR is accepted and logged for investigation.
+        Repeats are ignored.
+      parameters:
+      - $ref: '#/components/parameters/DemoMode'
+      - $ref: '#/components/parameters/TestMode'
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema:
+              type: string
+            examples:
+              accc:
+                summary: 'Payment completed: credit booked'
+                x-xsd: outbound
+                value: |
+                  <Document xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.002.001.15">
+                    <FIToFIPmtStsRpt>
+                      <GrpHdr>
+                        <MsgId>20261128NXPS02100000001NXGWSGSGXXXX</MsgId>
+                        <CreDtTm>2026-11-28T09:30:00.123Z</CreDtTm>
+                      </GrpHdr>
+                      <TxInfAndSts>
+                        <OrgnlGrpInf>
+                          <OrgnlMsgId>20261128NXPS08100000001SIPSDEFFXXXX</OrgnlMsgId>
+                          <OrgnlMsgNmId>pacs.008.001.13</OrgnlMsgNmId>
+                        </OrgnlGrpInf>
+                        <OrgnlEndToEndId>E2E-20261128-0001</OrgnlEndToEndId>
+                        <OrgnlUETR>3f2b1c9e-7a4d-4e8b-9c1a-5d6e7f8a9b0c</OrgnlUETR>
+                        <TxSts>ACCC</TxSts>
+                        <FctvIntrBkSttlmDt>
+                          <Dt>2026-11-28</Dt>
+                        </FctvIntrBkSttlmDt>
+                        <InstgAgt>
+                          <FinInstnId>
+                            <BICFI>NXGWSGSGXXX</BICFI>
+                          </FinInstnId>
+                        </InstgAgt>
+                        <InstdAgt>
+                          <FinInstnId>
+                            <BICFI>SRCPDEFFXXX</BICFI>
+                          </FinInstnId>
+                        </InstdAgt>
+                      </TxInfAndSts>
+                    </FIToFIPmtStsRpt>
+                  </Document>
+              rjct:
+                summary: 'Payment rejected downstream (AC04): credit reversed'
+                x-xsd: outbound
+                value: |
+                  <Document xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.002.001.15">
+                    <FIToFIPmtStsRpt>
+                      <GrpHdr>
+                        <MsgId>20261128NXPS02100000001NXGWSGSGXXXX</MsgId>
+                        <CreDtTm>2026-11-28T09:30:00.123Z</CreDtTm>
+                      </GrpHdr>
+                      <TxInfAndSts>
+                        <OrgnlGrpInf>
+                          <OrgnlMsgId>20261128NXPS08100000001SIPSDEFFXXXX</OrgnlMsgId>
+                          <OrgnlMsgNmId>pacs.008.001.13</OrgnlMsgNmId>
+                        </OrgnlGrpInf>
+                        <OrgnlEndToEndId>E2E-20261128-0001</OrgnlEndToEndId>
+                        <OrgnlUETR>3f2b1c9e-7a4d-4e8b-9c1a-5d6e7f8a9b0c</OrgnlUETR>
+                        <TxSts>RJCT</TxSts>
+                        <StsRsnInf>
+                          <Rsn>
+                            <Cd>AC04</Cd>
+                          </Rsn>
+                        </StsRsnInf>
+                        <InstgAgt>
+                          <FinInstnId>
+                            <BICFI>NXGWSGSGXXX</BICFI>
+                          </FinInstnId>
+                        </InstgAgt>
+                        <InstdAgt>
+                          <FinInstnId>
+                            <BICFI>SRCPDEFFXXX</BICFI>
+                          </FinInstnId>
+                        </InstdAgt>
+                      </TxInfAndSts>
+                    </FIToFIPmtStsRpt>
+                  </Document>
+      responses:
+        '202':
+          description: Received; the FXP credit is booked or reversed.
+        '400':
+          description: The body fails its Nexus XSD (or is not the expected message).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                statusCode: RJCT
+                reasonCode: TE001
+                name: INVALID_MESSAGE
+                description: 'pacs.008.001.13 inbound fails its Nexus XSD: line 1: Document: namespace , expected urn:iso:std:iso:20022:tech:xsd:pacs.008.001.13'
+  /v1/fxp-accounts:
+    get:
+      tags:
+      - FXP accounts
+      operationId: listAccounts
+      summary: The FXP's accounts at this SAP
+      parameters:
+      - name: fxpId
+        in: query
+        required: true
+        schema:
+          type: string
+        example: FXPRGB2LXXX
+      - $ref: '#/components/parameters/DemoMode'
+      - $ref: '#/components/parameters/TestMode'
+      responses:
+        '200':
+          description: Accounts with balances.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FxpAccountList'
+              example:
+                items:
+                - accountId: FXPEUR0001
+                  fxpId: FXPRGB2LXXX
+                  fxpName: Example FX Provider Ltd
+                  currency: EUR
+                  bookedBalance: '25098.50'
+                  availableBalance: '25000.00'
+                  pendingCredits: '98.50'
+                  lowBalanceThreshold: '5000.00'
+                  mode: LIVE
+                  asOf: '2026-11-28T09:30:05.000Z'
+        '400':
+          description: X-Test-Mode was sent. Mock mode is stubbed inside the caller and never reaches this service.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                statusCode: RJCT
+                reasonCode: TE004
+                name: MOCK_NOT_ALLOWED
+                description: X-Test-Mode requests are stubbed by the caller and must not be sent here
+  /v1/fxp-accounts/{accountId}:
+    get:
+      tags:
+      - FXP accounts
+      operationId: getAccount
+      summary: Balance of one account
+      description: '`availableBalance` excludes credits still waiting for the final pacs.002. Below `lowBalanceThreshold` the SAP raises a low-balance
+        alert for the FXP.'
+      parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - $ref: '#/components/parameters/DemoMode'
+      - $ref: '#/components/parameters/TestMode'
+      responses:
+        '200':
+          description: The account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FxpAccount'
+              example:
+                accountId: FXPEUR0001
+                fxpId: FXPRGB2LXXX
+                fxpName: Example FX Provider Ltd
+                currency: EUR
+                bookedBalance: '25098.50'
+                availableBalance: '25000.00'
+                pendingCredits: '98.50'
+                lowBalanceThreshold: '5000.00'
+                mode: LIVE
+                asOf: '2026-11-28T09:30:05.000Z'
+        '404':
+          description: No such account (or not this FXP's).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                statusCode: RJCT
+                reasonCode: TE005
+                name: NOT_FOUND
+                description: no account FXPEUR0009
+        '400':
+          description: X-Test-Mode was sent. Mock mode is stubbed inside the caller and never reaches this service.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                statusCode: RJCT
+                reasonCode: TE004
+                name: MOCK_NOT_ALLOWED
+                description: X-Test-Mode requests are stubbed by the caller and must not be sent here
+  /v1/fxp-accounts/{accountId}/statement:
+    get:
+      tags:
+      - FXP accounts
+      operationId: getStatement
+      summary: Entries of one day (UTC), keyed by UETR
+      description: For the FXP's daily reconciliation against NexusPay's payment notifications and FXP transaction report.
+      parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - name: date
+        in: query
+        required: true
+        schema:
+          type: string
+          pattern: ^\d{8}$
+        example: '20261128'
+      - $ref: '#/components/parameters/DemoMode'
+      - $ref: '#/components/parameters/TestMode'
+      responses:
+        '200':
+          description: The statement.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Statement'
+              example:
+                accountId: FXPEUR0001
+                date: '20261128'
+                openingBalance: '25000.00'
+                closingBalance: '25098.50'
+                entries:
+                - entryId: e3a1c2d4-5b6c-4d7e-8f90-a1b2c3d4e5f6
+                  uetr: 3f2b1c9e-7a4d-4e8b-9c1a-5d6e7f8a9b0c
+                  messageId: 20261128NXPS08100000001SIPSDEFFXXXX
+                  creditDebitIndicator: CRDT
+                  amount: '98.50'
+                  currency: EUR
+                  status: BOOKED
+                  counterpartyPsp: SRCPDEFFXXX
+                  bookedAt: '2026-11-28T09:30:00.456Z'
+                  finalisedAt: '2026-11-28T09:30:05.000Z'
+                  reasonCode: null
+                - entryId: 0b6f2c1e-3d4a-4b5c-8d6e-7f8091a2b3c4
+                  uetr: 9c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5
+                  messageId: 20261128NXPS08100000002SIPSDEFFXXXX
+                  creditDebitIndicator: CRDT
+                  amount: '98.50'
+                  currency: EUR
+                  status: REVERSED
+                  counterpartyPsp: SRCPDEFFXXX
+                  bookedAt: '2026-11-28T09:30:00.456Z'
+                  finalisedAt: '2026-11-28T10:02:11.000Z'
+                  reasonCode: AC04
+        '404':
+          description: No such account (or not this FXP's).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                statusCode: RJCT
+                reasonCode: TE005
+                name: NOT_FOUND
+                description: no account FXPEUR0009
+        '400':
+          description: X-Test-Mode was sent. Mock mode is stubbed inside the caller and never reaches this service.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                statusCode: RJCT
+                reasonCode: TE004
+                name: MOCK_NOT_ALLOWED
+                description: X-Test-Mode requests are stubbed by the caller and must not be sent here
+  /v1/fxp-accounts/{accountId}/sweeps:
+    post:
+      tags:
+      - FXP accounts
+      operationId: sweep
+      summary: Move funds out of the FXP account
+      description: 'Executed at once from the available balance. `Idempotency-Key` makes retries safe: the same key returns the first result.'
+      parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          format: uuid
+        example: 1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f
+      - $ref: '#/components/parameters/DemoMode'
+      - $ref: '#/components/parameters/TestMode'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SweepRequest'
+            example:
+              amount: '20000.00'
+              currency: EUR
+              destinationAccount:
+                iban: DE44500105175407324931
+                bic: FXPRDEFFXXX
+              reference: Daily sweep 2026-11-28
+      responses:
+        '200':
+          description: Executed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Sweep'
+              example:
+                sweepId: 5d7e8f90-1a2b-4c3d-9e4f-5a6b7c8d9e0f
+                accountId: FXPEUR0001
+                status: EXECUTED
+                amount: '20000.00'
+                currency: EUR
+                destinationAccount:
+                  iban: DE44500105175407324931
+                  bic: FXPRDEFFXXX
+                reference: Daily sweep 2026-11-28
+                requestedAt: '2026-11-28T17:00:00.000Z'
+                executedAt: '2026-11-28T17:00:00.120Z'
+                availableBalanceAfter: '5098.50'
+        '404':
+          description: No such account (or not this FXP's).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                statusCode: RJCT
+                reasonCode: TE005
+                name: NOT_FOUND
+                description: no account FXPEUR0009
+        '409':
+          description: The key was used before with a different request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                statusCode: RJCT
+                reasonCode: TE006
+                name: IDEMPOTENCY_CONFLICT
+                description: Idempotency-Key reused with other content
+        '422':
+          description: Not enough available balance, or wrong currency.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                statusCode: RJCT
+                reasonCode: AM04
+                name: INSUFFICIENT_FUNDS
+                description: available EUR 5098.50, sweep EUR 20000.00
+        '400':
+          description: X-Test-Mode was sent. Mock mode is stubbed inside the caller and never reaches this service.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                statusCode: RJCT
+                reasonCode: TE004
+                name: MOCK_NOT_ALLOWED
+                description: X-Test-Mode requests are stubbed by the caller and must not be sent here
+  /v1/connectivity/heartbeat:
+    get:
+      tags:
+      - Connectivity
+      operationId: heartbeat
+      summary: Is the SAP up
+      responses:
+        '200':
+          description: Up.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Heartbeat'
+              example:
+                status: UP
+                participant: SRCSDEFFXXX
+                time: '2026-11-28T09:30:00.000Z'
+components:
+  parameters:
+    DemoMode:
+      name: X-Demo-Mode
+      in: header
+      required: false
+      schema:
+        type: boolean
+      description: 'true: demo request, processed for real in the in-memory demo book. Absent: live.'
+    TestMode:
+      name: X-Test-Mode
+      in: header
+      required: false
+      schema:
+        type: boolean
+      description: Mock mode is stubbed by the caller. If sent here the request is refused with 400 TE004.
+    AccountId:
+      name: accountId
+      in: path
+      required: true
+      schema:
+        type: string
+      example: FXPEUR0001
+  schemas:
+    Error:
+      type: object
+      required:
+      - statusCode
+      - reasonCode
+      - name
+      - description
+      properties:
+        statusCode:
+          type: string
+          enum:
+          - RJCT
+        reasonCode:
+          type: string
+          examples:
+          - TE001
+        name:
+          type: string
+        description:
+          type: string
+    FxpAccount:
+      type: object
+      properties:
+        accountId:
+          type: string
+          description: The account number the FXP gives as IntrmyAgt1Acct.
+        fxpId:
+          type: string
+          description: The FXP's BIC.
+        fxpName:
+          type: string
+        currency:
+          type: string
+          pattern: ^[A-Z]{3}$
+        bookedBalance:
+          type: string
+          pattern: ^-?\d+\.\d{2}$
+          examples:
+          - '98.50'
+        availableBalance:
+          type: string
+          pattern: ^-?\d+\.\d{2}$
+          examples:
+          - '98.50'
+          description: Booked balance minus pending credits (not yet confirmed by the final pacs.002).
+        pendingCredits:
+          type: string
+          pattern: ^-?\d+\.\d{2}$
+          examples:
+          - '98.50'
+        lowBalanceThreshold:
+          type: string
+          pattern: ^-?\d+\.\d{2}$
+          examples:
+          - '98.50'
+        mode:
+          type: string
+          enum:
+          - LIVE
+          - DEMO
+          description: 'Which book: demo requests use a separate in-memory book.'
+        asOf:
+          type: string
+          format: date-time
+          examples:
+          - '2026-11-28T09:30:05.000Z'
+    FxpAccountList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/FxpAccount'
+    LedgerEntry:
+      type: object
+      properties:
+        entryId:
+          type: string
+          format: uuid
+        uetr:
+          type: string
+          format: uuid
+        messageId:
+          type: string
+          minLength: 35
+          maxLength: 35
+        creditDebitIndicator:
+          type: string
+          enum:
+          - CRDT
+          - DBIT
+        amount:
+          type: string
+          pattern: ^-?\d+\.\d{2}$
+          examples:
+          - '98.50'
+        currency:
+          type: string
+        status:
+          type: string
+          enum:
+          - PENDING
+          - BOOKED
+          - REVERSED
+          description: PENDING after the review accepted, BOOKED on the final ACCC, REVERSED on the final RJCT.
+        counterpartyPsp:
+          type: string
+        bookedAt:
+          type: string
+          format: date-time
+          examples:
+          - '2026-11-28T09:30:05.000Z'
+        finalisedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          examples:
+          - '2026-11-28T09:30:05.000Z'
+        reasonCode:
+          type:
+          - string
+          - 'null'
+    Statement:
+      type: object
+      properties:
+        accountId:
+          type: string
+        date:
+          type: string
+          pattern: ^\d{8}$
+        openingBalance:
+          type: string
+          pattern: ^-?\d+\.\d{2}$
+          examples:
+          - '98.50'
+        closingBalance:
+          type: string
+          pattern: ^-?\d+\.\d{2}$
+          examples:
+          - '98.50'
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/LedgerEntry'
+    SweepRequest:
+      type: object
+      required:
+      - amount
+      - currency
+      - destinationAccount
+      properties:
+        amount:
+          type: string
+          pattern: ^-?\d+\.\d{2}$
+          examples:
+          - '98.50'
+        currency:
+          type: string
+        destinationAccount:
+          type: object
+          properties:
+            iban:
+              type: string
+            bic:
+              type: string
+        reference:
+          type: string
+          maxLength: 140
+    Sweep:
+      type: object
+      properties:
+        sweepId:
+          type: string
+          format: uuid
+        accountId:
+          type: string
+        status:
+          type: string
+          enum:
+          - EXECUTED
+          - REJECTED
+        amount:
+          type: string
+          pattern: ^-?\d+\.\d{2}$
+          examples:
+          - '98.50'
+        currency:
+          type: string
+        destinationAccount:
+          type: object
+        reference:
+          type: string
+        requestedAt:
+          type: string
+          format: date-time
+          examples:
+          - '2026-11-28T09:30:05.000Z'
+        executedAt:
+          type: string
+          format: date-time
+          examples:
+          - '2026-11-28T09:30:05.000Z'
+        availableBalanceAfter:
+          type: string
+          pattern: ^-?\d+\.\d{2}$
+          examples:
+          - '98.50'
+    Heartbeat:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+          - UP
+        participant:
+          type: string
+        time:
+          type: string
+          format: date-time
+          examples:
+          - '2026-11-28T09:30:05.000Z'
