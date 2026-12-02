@@ -1,0 +1,16 @@
+package com.nexuspay.sourcesap.config;
+
+import com.nexuspay.sourcesap.iso20022.XsdValidator;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+/** Shared Nexus contract beans. */
+@Configuration(proxyBeanMethods = false)
+public class ContractsConfig {
+
+    /** Compiles the 17 Nexus XSDs once at startup; thread-safe, inject it where messages are checked. */
+    @Bean
+    XsdValidator xsdValidator() {
+        return XsdValidator.load();
+    }
+}
