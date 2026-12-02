@@ -1,28 +1,79 @@
 package com.nexuspay.sourcesap;
 
-import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Import;
-import org.testcontainers.postgresql.PostgreSQLContainer;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** Starts the whole service against a throwaway PostgreSQL (needs Docker). */
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+
 @SpringBootTest
-@Import(SourceSapApplicationTests.Postgres.class)
+@AutoConfigureMockMvc
+@ActiveProfiles("local")
 class SourceSapApplicationTests {
 
-    @TestConfiguration(proxyBeanMethods = false)
-    static class Postgres {
-        @Bean
-        @ServiceConnection
-        PostgreSQLContainer postgres() {
-            return new PostgreSQLContainer("postgres:18");
-        }
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Test
+    void contextLoadsWithInMemoryProfile() {
     }
 
     @Test
-    void contextLoads() {
+    void validInboundMessageIsAcceptedAndModeIsStored() throws Exception {
+        byte[] sample = sample();
+
+        mockMvc.perform(post("/iso20022/pacs008")
+                        .contentType(MediaType.APPLICATION_XML)
+                        .content(sample))
+                .andExpect(status().isAccepted())
+                .andExpect(header().string("X-Processing-Mode", "mock"))
+                .andExpect(jsonPath("$.mode").value("mock"));
+
+        Integer records = jdbcTemplate.queryForObject(
+                "select count(*) from message_log where direction = 'RECEIVED' and mode = 'mock'",
+                Integer.class);
+        org.junit.jupiter.api.Assertions.assertEquals(1, records);
+    }
+
+    @Test
+    void invalidInboundMessageIsRejectedWithBadRequest() throws Exception {
+        String invalid = new String(sample(), StandardCharsets.UTF_8)
+                .replace("<ChrgBr>DEBT</ChrgBr>", "<ChrgBr>XXXX</ChrgBr>");
+
+        mockMvc.perform(post("/iso20022/pacs008")
+                        .contentType(MediaType.APPLICATION_XML)
+                        .content(invalid))
+                .andExpect(status().isBadRequest())
+                .andExpect(header().string("X-Processing-Mode", "mock"))
+                .andExpect(jsonPath("$.status").value("rejected"));
+    }
+
+    @Test
+    void rootRedirectsToSwagger() throws Exception {
+        mockMvc.perform(get("/"))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(header().string("Location", "/swagger-ui/index.html"));
+    }
+
+    private static byte[] sample() throws IOException {
+        return Files.readAllBytes(Path.of(
+                System.getProperty("nexus.samples", "../contracts/samples"),
+                "pacs.008.001.13_inbound.xml"));
     }
 }

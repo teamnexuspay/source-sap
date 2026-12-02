@@ -1,0 +1,30 @@
+version: 0.2
+
+phases:
+  build:
+    commands:
+      - |
+        set -euo pipefail
+        REGISTRY=135002446852.dkr.ecr.ap-southeast-2.amazonaws.com
+        REPOSITORY="$REGISTRY/nexuspay/source-sap-backend"
+        IMAGE_TAG="$(printf '%s' "$CODEBUILD_RESOLVED_SOURCE_VERSION" | cut -c1-7)"
+
+        if [ -z "$IMAGE_TAG" ]; then
+          echo "CODEBUILD_RESOLVED_SOURCE_VERSION is empty; refusing to publish an untagged image." >&2
+          exit 1
+        fi
+
+        aws ecr get-login-password --region ap-southeast-2 |
+          docker login --username AWS --password-stdin "$REGISTRY"
+
+        docker build -t "$REPOSITORY:$IMAGE_TAG" .
+        docker tag "$REPOSITORY:$IMAGE_TAG" "$REPOSITORY:latest"
+        docker push "$REPOSITORY:$IMAGE_TAG"
+        docker push "$REPOSITORY:latest"
+
+        printf '[{"name":"source-sap-backend","imageUri":"%s:%s"}]\n' "$REPOSITORY" "$IMAGE_TAG" \
+          > imagedefinitions.json
+
+artifacts:
+  files:
+    - imagedefinitions.json

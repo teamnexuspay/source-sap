@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   verify:
-    name: Build, test, and validate contracts
+    name: Build, test, smoke test, and validate contracts
     runs-on: ubuntu-latest
 
     steps:
@@ -24,7 +24,7 @@ jobs:
           distribution: temurin
           java-version: '25'
 
-      # Tests include Testcontainers (PostgreSQL); the runner has Docker.
+      # The service tests use the in-memory local profile; Docker is not required.
       - name: Build and test service
         run: ./gradlew --no-daemon --no-configuration-cache :service:build
 
@@ -37,9 +37,10 @@ jobs:
           path: service/build/reports/tests/
           retention-days: 7
 
-      - name: Smoke test the running service
+      - name: Smoke test local profile
         env:
           PORT: '8084'
+          SPRING_PROFILES_ACTIVE: local
         run: |
           ./gradlew --no-daemon --no-configuration-cache :service:bootRun > /tmp/source-sap.log 2>&1 &
           app_pid=$!
@@ -80,7 +81,7 @@ jobs:
         run: python -m pip install lxml
 
       - name: Validate inbound contract samples
-        run: python contracts/tools/validate.py inbound contracts/samples/*_inbound.xml
+        run: python3 contracts/tools/validate.py inbound contracts/samples/*_inbound.xml
 
       - name: Validate outbound contract samples
-        run: python contracts/tools/validate.py outbound contracts/samples/*_outbound.xml
+        run: python3 contracts/tools/validate.py outbound contracts/samples/*_outbound.xml

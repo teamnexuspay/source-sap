@@ -1,0 +1,7 @@
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5436/source_sap}
+    username: ${DB_USERNAME:nexuspay}
+    password: ${DB_PASSWORD:configure-db-password}
+  flyway:
+    enabled: true

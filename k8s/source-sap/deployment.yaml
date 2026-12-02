@@ -1,0 +1,63 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: source-sap-backend
+  namespace: source-sap
+  labels:
+    app: source-sap-backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: source-sap-backend
+  template:
+    metadata:
+      labels:
+        app: source-sap-backend
+    spec:
+      containers:
+        - name: source-sap-backend
+          image: 135002446852.dkr.ecr.ap-southeast-2.amazonaws.com/nexuspay/source-sap-backend:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8084
+          env:
+            - name: PORT
+              value: "8084"
+            - name: SPRING_PROFILES_ACTIVE
+              value: demo
+            - name: DB_URL
+              valueFrom:
+                secretKeyRef:
+                  name: source-sap-database
+                  key: db-url
+            - name: DB_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: source-sap-database
+                  key: db-username
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: source-sap-database
+                  key: db-password
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            initialDelaySeconds: 60
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: 500m
+              memory: 768Mi

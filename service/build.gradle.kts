@@ -67,13 +67,9 @@ dependencies {
     runtimeOnly(libs.flyway.postgresql)
     runtimeOnly(libs.postgresql)
 
-    developmentOnly(libs.spring.boot.docker.compose)
-
     testImplementation(libs.spring.boot.starter.webmvc.test)
-    testImplementation(libs.spring.boot.testcontainers)
-    testImplementation(libs.testcontainers.postgresql)
-    testImplementation(libs.testcontainers.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
+    runtimeOnly(libs.h2)
 }
 
 // Fixed name so the Dockerfile can find it.

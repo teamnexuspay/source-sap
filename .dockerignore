@@ -8,7 +8,7 @@
 **/.gradle
 .kotlin
 docs
-ui
+k8s
 compose.yaml
 **/*.md
 contracts/tools

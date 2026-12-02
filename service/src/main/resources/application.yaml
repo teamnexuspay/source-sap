@@ -1,12 +1,12 @@
 spring:
+  profiles:
+    default: local
   application:
     name: source-sap
-  # Local default matches compose.yaml (and `bootRun` supplies it through Docker Compose support).
-  # In the cloud set DB_URL, DB_USERNAME and DB_PASSWORD (the password from a secret).
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5436/source_sap}
     username: ${DB_USERNAME:nexuspay}
-    password: ${DB_PASSWORD:nexuspay}
+    password: ${DB_PASSWORD:configure-db-password}
   flyway:
     locations: classpath:db/migration
   threads:
@@ -14,10 +14,11 @@ spring:
       enabled: true
 
 server:
-  # PORT is set by platforms such as Cloud Run; 8084 otherwise.
   port: ${PORT:8084}
-  # Behind a cloud load balancer: trust X-Forwarded-* for scheme, host and client IP.
-  forward-headers-strategy: framework
+  request:
+    header:
+      forwarded:
+        strategy: framework
 
 management:
   endpoints:
@@ -43,3 +44,6 @@ springdoc:
     urls-primary-name: "source-sap (contract)"
     tags-sorter: alpha
     try-it-out-enabled: true
+
+source-sap:
+  mock-downstream: true

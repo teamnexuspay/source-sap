@@ -80,9 +80,10 @@ jobs:
           distribution: temurin
           java-version: '25'
 
-      - name: Start service
+      - name: Start local-profile service
         env:
           PORT: '8084'
+          SPRING_PROFILES_ACTIVE: local
         run: |
           ./gradlew --no-daemon --no-configuration-cache :service:bootRun > /tmp/source-sap-dast.log 2>&1 &
           echo "$!" > /tmp/source-sap-dast.pid
