@@ -24,8 +24,18 @@ jobs:
           distribution: temurin
           java-version: '25'
 
+      # The service tests use the in-memory local profile; Docker is not required.
       - name: Build and test service
         run: ./gradlew --no-daemon --no-configuration-cache :service:build
+
+      # bootRun starts PostgreSQL from compose.yaml (Spring Boot Docker Compose support).
+      - name: Keep the test reports when tests fail
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: service/build/reports/tests/
+          retention-days: 7
 
       - name: Smoke test local profile
         env:
@@ -54,7 +64,13 @@ jobs:
           fi
 
           curl --fail --silent --show-error http://127.0.0.1:8084/swagger-ui/index.html >/dev/null
+          echo "Swagger UI is reachable"
+          curl --fail --silent --show-error http://127.0.0.1:8084/openapi.yaml | grep -q 'title: source-sap'
+          echo "API contract is served"
           curl --fail --silent --show-error http://127.0.0.1:8084/v3/api-docs >/dev/null
+          echo "Generated OpenAPI document is reachable"
+          curl --fail --silent --show-error http://127.0.0.1:8084/api/nexus/messages | grep -q 'pacs.008'
+          echo "Nexus message profiles load"
 
       - name: Set up Python
         uses: actions/setup-python@v7

@@ -34,6 +34,16 @@ management:
 springdoc:
   api-docs:
     path: /v3/api-docs
+  # The Swagger page shows the contract (openapi.yaml, with samples) first; the code-generated docs are the second entry.
+  swagger-ui:
+    urls:
+      - name: "source-sap (contract)"
+        url: /openapi.yaml
+      - name: "As implemented (generated)"
+        url: /v3/api-docs
+    urls-primary-name: "source-sap (contract)"
+    tags-sorter: alpha
+    try-it-out-enabled: true
 
 source-sap:
   mock-downstream: true
