@@ -56,25 +56,38 @@ sequenceDiagram
 
 A Settlement Access Provider is a member of the IPS that provides accounts to FXPs (or foreign PSPs) that are not themselves members. In the **source** country, the SAP's FXP account is **credited** when the Source IPS settles a Nexus payment (**step 3**, €98.50 in the example): Source PSP pays, FXP receives, via the SAP. The 2021 blueprint called this role the Source Liquidity Provider.
 
-**How it connects:** to the **Source IPS** as a domestic participant (`source-ips-operator`) and to the FXP (`fxp`) for statements and instructions. It does not connect to NexusPay directly.
+**How it connects:** to the **Source IPS** as a domestic participant (`source-ips-operator`), which asks it to review every Nexus payment in real time and tells it the final status; and to the FXP (`fxp`) for balances, statements and sweeps. It never exchanges payment messages with NexusPay directly (on NexusPay it is still a Fabric organisation, see §9), never talks to the Destination SAP, and does not notify the FXP of completed payments: NexusPay does that.
 
 ## 3. Responsibilities
 
 1. Onboard the FXP: open its account, KYC/AML, agree limits.
-2. Accept credits to the FXP account from the Source IPS for each Nexus payment (identified in `pacs.008` as Intermediary Agent / Intermediary Agent Account).
+2. **Confirm or reject every payment in real time** when the Source IPS asks (synchronous review, 5-second budget), and on accept credit the FXP account identified in `pacs.008` as Intermediary Agent / Intermediary Agent Account with exactly `IntrBkSttlmAmt`: **no deductions** (SAP fees are billed to the FXP separately).
 3. **Screen for sanctions** within the time budget before accepting the credit (step 3).
 4. Act as the FXP's **correspondent** in the source country: the FXP is not an IPS member, so the SAP holds and moves its EUR on its behalf.
 5. Provide balances and statements to the FXP; execute sweeps/withdrawals on FXP instruction.
-6. Reverse credits when the IPS reverses the source leg (RJCT).
+6. Reverse any FXP credit when the final `pacs.002` is RJCT. In a 4-step IPS (what `source-ips-operator` does: it settles before forwarding to Nexus) the SAP credits on accept, so an RJCT always means a reversal. In a 5-step IPS the SAP may credit at once or only on Nexus's positive answer, and reverses whatever it already credited.
 
 ## 4. Interfaces
 
+The full contract, with XSD-valid samples, is [`service/src/main/resources/static/openapi.yaml`](service/src/main/resources/static/openapi.yaml), shown first on the service's Swagger page (`/swagger-ui.html`).
+
 | Direction | Interface | Purpose |
 |---|---|---|
-| From Source IPS | Settlement notifications / `pacs.008` copy | Credit FXP account for each payment |
-| From Source IPS | Reversal notifications | Undo credit on reject |
-| To FXP | Balance and statement API | Liquidity management, reconciliation |
-| From FXP | Sweep / withdrawal instruction | Move funds out of the FXP account |
+| From Source IPS | `POST /iso20022/pacs008` (synchronous, 5 s) | Review the payment for the FXP (account, screening, limits). Answer 200 with a `pacs.002`: ACCC accepts and credits the FXP (pending); RJCT with a reason rejects. No answer in time or a non-2xx counts as a reject with `AB06`. |
+| From Source IPS | `POST /iso20022/pacs002` (202) | NexusPay's final status: ACCC books the credit, RJCT reverses it (same UETR). |
+| To FXP | `GET /v1/fxp-accounts`, `/v1/fxp-accounts/{id}`, `/v1/fxp-accounts/{id}/statement?date=` | Balances, low-balance threshold, daily statement keyed by UETR |
+| From FXP | `POST /v1/fxp-accounts/{id}/sweeps` (with `Idempotency-Key`) | Move funds out of the FXP account |
+| Anyone | `GET /v1/connectivity/heartbeat` | Liveness for the operator |
+
+These match what `source-ips-operator` already calls (its `SapConnector`): the review is the Nexus inbound `pacs.008`, the operator reads `<TxSts>RJCT</TxSts>` and `StsRsnInf/Rsn/Cd` from the answer, and the final status is the Nexus outbound `pacs.002` it received.
+
+**Modes** (to implement, the same as `source-ips-operator` and `source-psp`; every profile `local`, `mock`, `demo` uses an in-memory database):
+
+| Mode | Marked by | Here |
+|---|---|---|
+| Mock | `X-Test-Mode: true` | The caller stubs this service, so the request never arrives; if it does, 400 `TE004 MOCK_NOT_ALLOWED`. |
+| Demo | `X-Demo-Mode: true` | Real processing in a separate in-memory demo book. |
+| Live | no header | Real processing in the live book. |
 
 ## 5. Data contract
 
@@ -89,7 +102,7 @@ Source of truth: **Nexus Message Specifications** (`2026-10-29-Nexus-Message-Spe
 
 The PSP/SAP-to-IPS format is up to the IPSO; in this PoC the Source IPS passes the Nexus `pacs.008` fields above to the SAP so it can **screen** the payment (debtor name, town, country; creditor details) before accepting the credit.
 
-**Schemas to read:** the source-leg [`pacs.008` inbound XSD](contracts/xsd/pacs.008.001.13_Nexus_inbound.xsd) ([sample](contracts/samples/pacs.008.001.13_inbound.xml): `InstdAgt` and `IntrmyAgt1` = Source SAP, `IntrmyAgt1Acct` = FXP's EUR account) and the daily [`camt.054`](contracts/xsd/camt.054.001.13_Nexus_outbound.xsd) via the Source IPS.
+**Schemas to read:** the source-leg [`pacs.008` inbound XSD](contracts/xsd/pacs.008.001.13_Nexus_inbound.xsd) ([sample](contracts/samples/pacs.008.001.13_inbound.xml): `InstdAgt` and `IntrmyAgt1` = Source SAP, `IntrmyAgt1Acct` = FXP's EUR account) and the final status [`pacs.002` outbound XSD](contracts/xsd/pacs.002.001.15_Nexus_outbound.xsd). The daily `camt.054` goes to the Source IPS operator (for its reconciliation) and is not forwarded to the SAP; the SAP's own statement is its API above.
 
 **Rules from the XSDs that matter here:**
 
@@ -98,8 +111,8 @@ The PSP/SAP-to-IPS format is up to the IPSO; in this PoC the Source IPS passes t
 
 ## 6. Flows to implement
 
-1. **Credit leg:** IPS settles Source PSP → FXP account at SAP; SAP books and confirms.
-2. **Reversal:** on RJCT the IPS reverses; SAP reverses the booking.
+1. **Review and credit:** the Source IPS sends the `pacs.008`; the SAP checks and screens, credits the FXP (pending) and answers ACCC, or answers RJCT with a reason, within 5 seconds.
+2. **Final status:** ACCC books the credit; RJCT reverses it.
 3. **FXP servicing:** statements, balance alerts, sweeps.
 
 ## 7. Data it owns
@@ -109,12 +122,14 @@ The PSP/SAP-to-IPS format is up to the IPSO; in this PoC the Source IPS passes t
 
 ## 8. Errors, exceptions and timeouts
 
-- Credit received for an unknown FXP account → reject to the IPS within the window.
+- Review for an unknown or closed FXP account → RJCT `AC03` / `AC06`; screening hit → RJCT `RR04`; over the FXP's limit → `AM02`; all within the 5-second window (after it the operator rejects with `AB06` on its own).
+- Final status for an unknown UETR → accept (202) and log for investigation.
 - Reversal without a matching credit → flag for investigation.
 
 ## 9. On NexusPay (Hyperledger Fabric)
 
-- The Source SAP is **not** a Fabric organisation in the PoC; its role is visible on the ledger through the `pacs.008` intermediary agent fields.
+- The Source SAP is a **Fabric organisation** (`SourceSAPMSP`, seeded by `nexuspay-gateway`): it endorses its leg, and the FXP's account at the SAP is a ledger record the network operator verifies, so chaincode can route payments to it. Balances stay in the SAP's own books (this service).
+- Payment messages still reach it through the Source IPS, not from NexusPay directly.
 - Fees and revenue for SAPs are agreed bilaterally with FXPs, outside the scheme fee.
 
 ## Shared rules (apply to every repo)
@@ -142,11 +157,11 @@ Java 25 service; an indirect participant reached through the Source IPS. The sta
 |---|---|
 | Language | **Java 25** (LTS); records, sealed types and virtual threads are fine to use. |
 | Build | **Gradle 9.4** through the wrapper (`./gradlew`), Kotlin DSL, versions in `gradle/libs.versions.toml`. No Maven. |
-| Framework | **Spring Boot 4.1** (Spring Framework 7): web, validation, actuator, security. |
+| Framework | **Spring Boot 4** (Spring Framework 7): web, validation, actuator. No OAuth or message signatures in the prototype. |
 | ISO 20022 | The `iso20022` package in the service (see below): Java classes generated from the 17 Nexus XSDs in `contracts/xsd` with JAXB 4, plus XSD validation and the Nexus rules. |
-| Link to its IPS | Spring `RestClient` over mTLS to the Source IPS operator (no Fabric: this participant is indirect). |
-| Data | PostgreSQL 18 with Flyway migrations. |
-| Tests | JUnit 5, Testcontainers (PostgreSQL), and contract tests that replay `contracts/samples`. |
+| Link to its IPS | Plain HTTP for the prototype: the operator calls this service (see §4); this service makes no calls to it. |
+| Data | Flyway migrations. In-memory H2 in the `local`, `mock` and `demo` profiles (to add); PostgreSQL 18 (`compose.yaml`) only for a later live deployment. |
+| Tests | JUnit 5, contract tests that replay `contracts/samples`, a full start (Testcontainers PostgreSQL until the in-memory profiles land), and `OpenApiContractTest` (every XML sample in `openapi.yaml` passes its Nexus XSD). |
 | Local run | Docker Compose (`compose.yaml`). |
 
 **Layout**
