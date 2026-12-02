@@ -21,4 +21,5 @@ public class NexusController {
                 .map(m -> new MessageProfile(m.messageName(), m.direction().name(), m.xsdFileName(), m.description()))
                 .toList();
     }
+
 }

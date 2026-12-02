@@ -1,2 +1,2 @@
-/** Link to source-ips-operator. */
+/** Inbound integration with the domestic payment system. */
 package com.nexuspay.sourcesap.ipsconnector;

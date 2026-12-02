@@ -1,12 +1,11 @@
-# Local PostgreSQL. `./gradlew :service:bootRun` starts it automatically
-# (Spring Boot Docker Compose support); or run `docker compose up -d` yourself.
+# Optional PostgreSQL for prod-like runs only. local, mock, and demo use H2 and do not need Docker.
 services:
   postgres:
     image: postgres:18
     environment:
       POSTGRES_DB: source_sap
       POSTGRES_USER: nexuspay
-      POSTGRES_PASSWORD: nexuspay
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD for prod-like Compose runs}
     ports:
       - "5436:5432"
     volumes:

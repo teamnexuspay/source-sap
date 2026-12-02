@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Container image for the source-sap service. Build from the repository root:
 #   docker build -t source-sap .
-# Tests are not run here (they need Docker for Testcontainers); run ./gradlew build in CI first.
+# Tests run in CI; this builds the deployable application jar.
 
 # ---- build: Gradle + JDK 25, produces service/build/libs/application.jar ----
 FROM eclipse-temurin:25-jdk AS build
@@ -13,7 +13,7 @@ RUN ./gradlew --no-daemon --version
 COPY contracts/ contracts/
 COPY service/ service/
 RUN --mount=type=cache,target=/root/.gradle/caches \
-    ./gradlew --no-daemon :service:bootJar -x test
+    ./gradlew --no-daemon --no-configuration-cache :service:bootJar -x test
 # Split the jar into layers (dependencies change less often than the application).
 RUN java -Djarmode=tools -jar service/build/libs/application.jar extract --layers --destination /extracted
 
@@ -28,5 +28,7 @@ COPY --from=build /extracted/application/ ./
 USER app
 # Use most of the container's memory for the heap.
 ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75"
+ENV SPRING_PROFILES_ACTIVE=demo
+ENV PORT=8084
 EXPOSE 8084
 ENTRYPOINT ["java", "-jar", "application.jar"]

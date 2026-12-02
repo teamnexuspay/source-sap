@@ -6,7 +6,7 @@
 
 Part of the **NexusPay** proof of concept: a multilateral instant cross-border payment scheme that implements the BIS Innovation Hub **Project Nexus** specification on **Hyperledger Fabric**. Each participant in a Nexus payment is a separate repository.
 
-**Status:** specification, ready for implementation · **Owner:** NexusPay Technical Operator · **Contact:** teamnexuspay@gmail.com
+**Status:** prototype implementation · **Owner:** NexusPay Technical Operator · **Contact:** teamnexuspay@gmail.com
 
 ---
 
@@ -56,7 +56,7 @@ sequenceDiagram
 
 A Settlement Access Provider is a member of the IPS that provides accounts to FXPs (or foreign PSPs) that are not themselves members. In the **source** country, the SAP's FXP account is **credited** when the Source IPS settles a Nexus payment (**step 3**, €98.50 in the example): Source PSP pays, FXP receives, via the SAP. The 2021 blueprint called this role the Source Liquidity Provider.
 
-**How it connects:** to the **Source IPS** as a domestic participant (`source-ips-operator`) and to the FXP (`fxp`) for statements and instructions. It does not connect to NexusPay directly.
+**How it connects:** the domestic IPS calls this service to review payments and notify it of final statuses; the FXP uses its balance, statement, and instruction APIs. It does not connect to NexusPay directly.
 
 ## 3. Responsibilities
 
@@ -142,12 +142,11 @@ Java 25 service; an indirect participant reached through the Source IPS. The sta
 |---|---|
 | Language | **Java 25** (LTS); records, sealed types and virtual threads are fine to use. |
 | Build | **Gradle 9.4** through the wrapper (`./gradlew`), Kotlin DSL, versions in `gradle/libs.versions.toml`. No Maven. |
-| Framework | **Spring Boot 4.1** (Spring Framework 7): web, validation, actuator, security. |
-| ISO 20022 | The `iso20022` package in the service (see below): Java classes generated from the 17 Nexus XSDs in `contracts/xsd` with JAXB 4, plus XSD validation and the Nexus rules. |
-| Link to its IPS | Spring `RestClient` over mTLS to the Source IPS operator (no Fabric: this participant is indirect). |
-| Data | PostgreSQL 18 with Flyway migrations. |
-| Tests | JUnit 5, Testcontainers (PostgreSQL), and contract tests that replay `contracts/samples`. |
-| Local run | Docker Compose (`compose.yaml`). |
+| Framework | **Spring Boot 4.2** (Spring Framework 7): MVC, validation, and actuator. |
+| ISO 20022 | Java classes generated from the Nexus XSDs in `contracts/xsd` with JAXB 4, plus XSD validation. |
+| Database | PostgreSQL with Flyway in `prod`; in-memory H2 in `local`, `mock`, and `demo`. |
+| Tests | JUnit 5 and contract tests replaying `contracts/samples`; no Docker required. |
+| Local run | `buildAndRun.sh` or Gradle; PostgreSQL Compose is optional for prod-like runs only. |
 
 **Layout**
 
@@ -157,7 +156,7 @@ source-sap/
 ├── build.gradle.kts           # plugin versions and group; no code
 ├── gradle/libs.versions.toml  # one place for versions
 ├── gradlew, gradlew.bat, gradle/wrapper/
-├── compose.yaml               # local PostgreSQL 18 (started by bootRun)
+├── compose.yaml               # optional PostgreSQL for prod-like runs
 ├── Dockerfile, .dockerignore  # container image of the service for the cloud
 ├── .gitignore, .gitattributes
 ├── contracts/                 # contract files only (no code)
@@ -173,36 +172,69 @@ source-sap/
 │   │   ├── config/        # XsdValidator bean
 │   │   ├── nexus/         # GET /api/nexus/messages: wiring check
 │   │   ├── accounts/      # FXP accounts, ledger
-│   │   ├── ipsconnector/  # link to source-ips-operator
+│   │   ├── ipsconnector/  # inbound domestic-payment integration
 │   │   └── fxpapi/        # balances, statements, sweeps
 │   ├── src/main/resources/
 │   │   ├── application.yaml
 │   │   └── db/migration/V1__message_log.sql   # audit log of every ISO 20022 message
-│   └── src/test/java/...       # iso20022 tests over contracts/samples + full start with Testcontainers
+│   └── src/test/java/...       # profile startup and contracts/samples tests
 └── docs/
 ```
 
-**Build and run**
+### Modes
+
+| Profile | Database | Next-service calls | Request headers |
+|---|---|---|---|
+| `local` | In-memory H2 | None; the domestic IPS calls the SAP endpoint inside this service. | No header uses local mock mode. |
+| `mock` | In-memory H2 | None; this is the test mode. | `X-Test-Mode: true` selects test mode for one request. |
+| `demo` | In-memory H2 | No outgoing call: the domestic IPS calls this service for payment review. | No header uses live mode; `X-Demo-Mode: true` marks one request as demo. |
+
+Both headers are echoed on responses when supplied. `X-Processing-Mode` and the response body's `mode` report the effective mode. The service validates inbound ISO 20022 XML and returns HTTP 400 for an invalid message. Accepted messages are stored with their mode.
+
+The payment-review endpoint is `POST /iso20022/pacs008`. This participant is called by the domestic IPS; it has no outbound next-service client to switch between HTTP and a stub.
 
 ```bash
-./gradlew build              # generates the classes from contracts/xsd, compiles, runs all tests (Docker needed)
-./gradlew :service:bootRun   # starts PostgreSQL (compose.yaml) and the service on http://localhost:8084
-curl localhost:8084/api/nexus/messages   # the 17 Nexus profiles, proves the wiring
+./buildAndRun.sh --profile local
+./buildAndRun.sh --profile mock
+./buildAndRun.sh --profile demo
+
+# Equivalent direct Gradle runs:
+SPRING_PROFILES_ACTIVE=local ./gradlew --no-daemon --no-configuration-cache :service:bootRun
+SPRING_PROFILES_ACTIVE=mock ./gradlew --no-daemon --no-configuration-cache :service:bootRun
+SPRING_PROFILES_ACTIVE=demo ./gradlew --no-daemon --no-configuration-cache :service:bootRun
+
+# Build/test and contract validation without starting the service:
+./buildAndRun.sh --build-only
+
+# Swagger, API docs, and readiness:
+http://localhost:8084/swagger-ui/index.html
+http://localhost:8084/v3/api-docs
+http://localhost:8084/actuator/health/readiness
 ```
 
-**Run in the cloud.** `compose.yaml` is for local work only. For the cloud, the `Dockerfile` builds the service (JDK 25 + Gradle) into a small JRE 25 image that runs as a non-root user; push it to your registry and deploy it on any container platform (Kubernetes, ECS, Azure Container Apps, Cloud Run, ...) with a managed PostgreSQL.
+### Build and deploy
+
+GitHub Actions runs Gradle build/tests, local-profile smoke checks, contract validation, CodeQL, dependency review, and OWASP ZAP. AWS CodeBuild builds and pushes the backend-only image to ECR as `135002446852.dkr.ecr.ap-southeast-2.amazonaws.com/nexuspay/source-sap-backend:<commit>`, and emits `imagedefinitions.json`.
+
+The Kubernetes manifests are in [`k8s/source-sap/`](k8s/source-sap/). They deploy one backend replica in the `source-sap` namespace, expose only the backend, use the readiness/liveness actuator probes, and reference a database ExternalSecret. The prototype deployment uses the `demo` profile and H2; PostgreSQL credentials are only used by the `prod` profile.
 
 ```bash
+./gradlew --no-daemon --no-configuration-cache :service:build
 docker build -t source-sap .
-docker run -p 8084:8084 -e DB_URL=jdbc:postgresql://<host>:5432/source_sap \
-  -e DB_USERNAME=<user> -e DB_PASSWORD=<secret> source-sap
+kubectl apply -f k8s/source-sap/
 ```
 
-| Setting | Environment variable | Default (local) |
+`Dockerfile` uses JDK 25 to build and a non-root JRE 25 runtime. Its default profile is `demo`.
+
+| Environment variable | Used by | Purpose |
 |---|---|---|
-| Database | `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` (password from a secret) | `compose.yaml` database on port 5436 |
-| HTTP port | `PORT` (set by platforms such as Cloud Run) | `8084` |
-| Health probes | liveness `/actuator/health/liveness`, readiness `/actuator/health/readiness` | on |
+| `SPRING_PROFILES_ACTIVE` | all | `local`, `mock`, `demo`, or `prod`; Kubernetes prototype defaults to `demo`. |
+| `PORT` | all | HTTP port; defaults to `8084`. |
+| `DB_URL` | `prod` only | PostgreSQL JDBC URL. |
+| `DB_USERNAME` | `prod` only | PostgreSQL username. |
+| `DB_PASSWORD` | `prod` only | PostgreSQL password, supplied from a secret. |
+
+`compose.yaml` contains only optional PostgreSQL for prod-like runs. `local`, `mock`, and `demo` need neither Docker nor PostgreSQL.
 
 **Contract files and code.** `contracts/` holds only the contract files. The code that uses them is the `iso20022` package inside the service; the build generates Java classes from `contracts/xsd` and copies the XSDs into the jar. The package gives you:
 

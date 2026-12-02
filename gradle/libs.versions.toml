@@ -1,7 +1,7 @@
 # One place for versions. Libraries without a version are managed by the Spring Boot BOM.
 [versions]
-spring-boot = "4.1.1"
-springdoc = "3.1.1"
+spring-boot = "4.2.0"
+springdoc = "3.2.1"
 jaxb-xjc = "4.0.9"
 
 [libraries]
@@ -13,13 +13,10 @@ spring-boot-starter-validation = { module = "org.springframework.boot:spring-boo
 spring-boot-starter-actuator = { module = "org.springframework.boot:spring-boot-starter-actuator" }
 spring-boot-starter-data-jdbc = { module = "org.springframework.boot:spring-boot-starter-data-jdbc" }
 spring-boot-starter-flyway = { module = "org.springframework.boot:spring-boot-starter-flyway" }
-spring-boot-docker-compose = { module = "org.springframework.boot:spring-boot-docker-compose" }
-spring-boot-testcontainers = { module = "org.springframework.boot:spring-boot-testcontainers" }
 spring-boot-starter-webmvc-test = { module = "org.springframework.boot:spring-boot-starter-webmvc-test" }
 flyway-postgresql = { module = "org.flywaydb:flyway-database-postgresql" }
 postgresql = { module = "org.postgresql:postgresql" }
-testcontainers-postgresql = { module = "org.testcontainers:testcontainers-postgresql" }
-testcontainers-junit-jupiter = { module = "org.testcontainers:testcontainers-junit-jupiter" }
+h2 = { module = "com.h2database:h2" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
 springdoc-webmvc-ui = { module = "org.springdoc:springdoc-openapi-starter-webmvc-ui", version.ref = "springdoc" }
 
